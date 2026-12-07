@@ -1,3 +1,4 @@
+/* global __webpack_public_path__ */
 import { uiSchemas } from '#lib/uiSchemas.js'
 import { t } from 'i18next'
 import React, { useEffect } from 'react'
@@ -9,7 +10,8 @@ import ReactMarkdown from 'react-markdown'
  * @returns {Promise<string>}
  */
 function fetchMarkdown(mdPath) {
-  return fetch(mdPath).then((resp) => {
+  const markdownUrl = `${__webpack_public_path__}${mdPath.replace(/^\/+/, '')}`
+  return fetch(markdownUrl).then((resp) => {
     if (!resp.ok) {
       throw new Error(`Failed to load markdown file: ${mdPath}`)
     }
@@ -35,9 +37,10 @@ export default function InfoPanel({ selectedPath, uiSchemaVersion }) {
   const usagePath = React.useMemo(() => {
     if (!selectedPath.length) return null
     const jsonPath = `$.${selectedPath.join('.')}`.replaceAll(/\.\d+/g, '')
-    const meta = /** @type {typeof metaData[keyof metaData] | undefined} */ (
-      Reflect.get(metaData, jsonPath)
-    )
+    const meta =
+      /** @type {(typeof metaData)[keyof typeof metaData] | undefined} */ (
+        Reflect.get(metaData, jsonPath)
+      )
     return meta && 'userDocumentation' in meta && meta.userDocumentation.usage
       ? meta.userDocumentation.usage
       : ''

@@ -33,7 +33,11 @@ const jsxInJsLoader: Plugin = {
         lang: 'jsx',
         sourcemap: true,
       })
-      return { code: result.code, map: result.map }
+      const map = result.map && {
+        ...result.map,
+        sources: result.map.sources.map((source) => source ?? null),
+      }
+      return { code: result.code, map }
     }
   },
 }
@@ -42,13 +46,5 @@ export default defineConfig({
   plugins: [rawHtmlLoader, jsxInJsLoader],
   test: {
     include: ['tests/unit/**/*.test.{js,ts}'],
-    server: {
-      deps: {
-        // @pandatix/js-cvss ships broken ESM (extensionless relative imports),
-        // which fails when Node loads it natively; force Vite to transform it.
-        // It was newly included in csaf-validator-lib:
-        inline: ['@secvisogram/csaf-validator-lib'],
-      },
-    },
   },
 })

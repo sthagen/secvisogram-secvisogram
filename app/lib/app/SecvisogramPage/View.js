@@ -1,3 +1,4 @@
+import { remoteValidationErrors } from '#lib/editorHost.js'
 import { uiSchemas } from '#lib/uiSchemas.js'
 import { faCircle } from '@fortawesome/free-solid-svg-icons'
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome'
@@ -47,12 +48,11 @@ function View({
   activeTab,
   isTabLocked,
   data,
+  host,
   defaultAdvisoryState = null,
   stripResult,
-  previewResult,
   DocumentsTab,
   generatorEngineData,
-  onPrepareDocumentForTemplate,
   onLoadAdvisory,
   onUpdateAdvisory,
   onDownload,
@@ -63,7 +63,6 @@ function View({
   onGetDocMax,
   onCreateAdvisory,
   onStrip,
-  onPreview,
   onExportCSAF,
   onExportHTML,
   onLockTab,
@@ -215,7 +214,6 @@ function View({
     setPrevPropsErrors(props.errors)
     setManualErrors(null)
   }
-  const errors = manualErrors ?? props.errors
 
   /**
    * `confirmDocumentReplacement` below can show its own confirmation dialog
@@ -253,6 +251,25 @@ function View({
   const formValues = /** @type {import('./shared/types').FormValues} */ (
     state.formValues
   )
+
+  /**
+   * An embedded editor merges the validator service's result into the client
+   * validation result, for as long as `formValues.doc` is the validated
+   * document.
+   */
+  const [remoteResult, setRemoteResult] = React.useState(
+    /** @type {{ doc: {}; errors: Array<import('./shared/types').TypedValidationError> } | null} */ (
+      null
+    ),
+  )
+  const embeddedErrors = React.useMemo(
+    () =>
+      remoteResult?.doc === formValues.doc
+        ? [...props.errors, ...remoteResult.errors]
+        : props.errors,
+    [props.errors, remoteResult, formValues.doc],
+  )
+  const errors = host ? embeddedErrors : (manualErrors ?? props.errors)
 
   /**
    * Enables debounced validation.
@@ -296,12 +313,15 @@ function View({
   }, [toast])
 
   async function doValidate() {
+    if (host && !appConfig.validatorUrl) return
+    const validatedDoc = formValues.doc
     setLoading(true)
     onServiceValidate({
       validatorUrl: appConfig.validatorUrl,
-      csaf: formValues.doc,
+      csaf: validatedDoc,
     })
       .then((json) => {
+        const validationErrors = remoteValidationErrors(json)
         if (json.isValid) {
           setToast({
             message: t('alert.theDocumentIsValid'),
@@ -311,26 +331,14 @@ function View({
           setToast({
             message: t('alert.theDocumentIsInvalid'),
           })
-          const validationErrors =
-            /** @type {Array<import('./shared/types').TypedValidationError>} */ (
-              json.tests.flatMap((t) =>
-                t.errors
-                  .map((e) => ({ ...e, type: 'error' }))
-                  .concat(
-                    t.warnings.map((w) => ({
-                      ...w,
-                      type: 'warning',
-                    })),
-                  )
-                  .concat(
-                    t.infos.map((i) => ({
-                      ...i,
-                      type: 'info',
-                    })),
-                  ),
-              )
-            )
           setManualErrors(validationErrors)
+        }
+        if (host) {
+          setRemoteResult({ doc: validatedDoc, errors: validationErrors })
+          host.remoteValidated(validatedDoc, {
+            errors: validationErrors,
+            valid: json.isValid,
+          })
         }
       })
       .catch(handleError)
@@ -340,6 +348,9 @@ function View({
   }
 
   const onSaveHandler = () => {
+    // Persisting documents is up to the embedding page.
+    if (host) return
+
     if (advisoryState?.type === 'NEW_ADVISORY') {
       setVersionSummaryDialog(
         <VersionSummaryDialog
@@ -538,10 +549,10 @@ function View({
         defaultSource={preselected}
         originalValues={originalValues}
         advisoryState={advisoryState}
+        host={host}
         uiSchemaVersion={uiSchemaVersion}
         formValues={formValues}
         documentIsValid={!errors.length}
-        onPrepareDocumentForTemplate={onPrepareDocumentForTemplate}
         onDownload={onDownload}
         onExportCSAF={onExportCSAF}
         onExportHTML={onExportHTML}
@@ -587,10 +598,6 @@ function View({
     onStrip(formValues.doc)
   }, [formValues.doc, onStrip])
 
-  const onPreviewCallback = React.useCallback(() => {
-    onPreview(formValues.doc)
-  }, [formValues.doc, onPreview])
-
   /**
    * @param {() => void} callback
    */
@@ -626,9 +633,11 @@ function View({
 
   /**
    * Prevents accidental loss of changes of the editor state
-   * (e.g. browser refresh).
+   * (e.g. browser refresh). An embedded editor leaves this to its host.
    */
   React.useEffect(() => {
+    if (host) return
+
     //
     // Enable the cypress test to wait the settling of the document
     //
@@ -647,14 +656,28 @@ function View({
     return () => {
       window.removeEventListener('beforeunload', handler)
     }
-  }, [originalValues, formValues])
+  }, [host, originalValues, formValues])
+
+  /**
+   * Reports the document the editor holds to the embedding page.
+   */
+  React.useEffect(() => {
+    host?.documentChanged(formValues.doc)
+  }, [host, formValues.doc])
 
   /**
    * Triggers debounced validation.
    */
   React.useEffect(() => {
-    onValidate(debouncedChangedDoc)
-  }, [debouncedChangedDoc, onValidate])
+    Promise.resolve(onValidate(debouncedChangedDoc)).then((result) => {
+      if (result) {
+        host?.clientValidated(debouncedChangedDoc, {
+          errors: result.errors,
+          valid: result.isValid,
+        })
+      }
+    })
+  }, [debouncedChangedDoc, onValidate, host])
 
   const tabButtonProps = React.useCallback(
     (/** @type {typeof activeTab} */ tab) => {
@@ -706,6 +729,23 @@ function View({
     return { summary: prefilledSummary, legacyVersion: prefilledLegacyVersion }
   }
 
+  const allKeyBindings = appConfig?.keyBindings
+    ? Object.values(appConfig.keyBindings)
+    : []
+
+  /**
+   * Key bindings an embedded editor acts on. New (there is no New Document
+   * flow), Save (persistence is up to the host) and Validate without a
+   * validator service are left to the browser and the host page.
+   */
+  const embeddedKeyBindings = allKeyBindings.filter(
+    (keyName) =>
+      keyName !== appConfig.keyBindings.keyNew &&
+      keyName !== appConfig.keyBindings.keySave &&
+      (keyName !== appConfig.keyBindings.keyValidate ||
+        Boolean(appConfig.validatorUrl)),
+  )
+
   /**
    * handles the key down event
    *
@@ -729,7 +769,7 @@ function View({
     } else if (keyName === appConfig.keyBindings.keyNew) {
       // ctrl+N could not be overwritten
       //https://stackoverflow.com/questions/38838302/any-way-to-override-ctrln-to-open-a-new-window-in-chrome
-      onNewHandler()
+      if (!host) onNewHandler()
     } else if (keyName === appConfig.keyBindings.keyExportStripped) {
       openExportDialogPreselected('CSAFJSONSTRIPPED')
     } else if (keyName === appConfig.keyBindings.keyExportNotStripped) {
@@ -797,10 +837,27 @@ function View({
    * Get all possible key bindings concatenated with ','
    */
   function getAllKeybindings() {
-    return appConfig?.keyBindings
-      ? Object.values(appConfig.keyBindings).join(',')
-      : ''
+    return (host ? embeddedKeyBindings : allKeyBindings).join(',')
   }
+
+  const editorRootRef = React.useRef(
+    /** @type {HTMLDivElement | null} */ (null),
+  )
+
+  /**
+   * Embedded editors only react to key events that originate inside their own
+   * shadow root. The events are retargeted to the custom element on
+   * `document`, so the composed path is what tells them apart.
+   */
+  const acceptKeyEvent = React.useCallback(
+    /** @param {KeyboardEvent} event */
+    (event) => {
+      if (!host) return true
+      const root = editorRootRef.current?.getRootNode()
+      return Boolean(root && event.composedPath().includes(root))
+    },
+    [host],
+  )
 
   const documentEditor = React.useMemo(
     /**
@@ -898,12 +955,11 @@ function View({
             <Hotkeys
               keyName={getAllKeybindings()}
               onKeyDown={keyDownHandler}
-              filter={() => {
-                return true
-              }}
+              filter={acceptKeyEvent}
             >
               <div
-                className="mx-auto w-full h-screen grid grid-cols-[1fr_auto] grid-rows-[53px_36px_minmax(0,1fr)]"
+                ref={editorRootRef}
+                className="mx-auto w-full h-full grid grid-cols-[1fr_auto] grid-rows-[53px_36px_minmax(0,1fr)]"
                 tabIndex={0}
               >
                 <div className="col-span-2 flex justify-between bg-slate-700">
@@ -1091,11 +1147,12 @@ function View({
                 {activeTab !== 'DOCUMENTS' && (
                   <div className="col-span-2 bg-slate-600 flex items-center justify-between">
                     <div className="pl-5">
-                      {(appConfig.loginAvailable &&
+                      {!host &&
+                      ((appConfig.loginAvailable &&
                         userInfo?.groups &&
                         canCreateDocuments(userInfo.groups)) ||
-                      (appConfig.loginAvailable && !userInfo) ||
-                      !appConfig.loginAvailable ? (
+                        (appConfig.loginAvailable && !userInfo) ||
+                        !appConfig.loginAvailable) ? (
                         <button
                           data-testid="new_document_button"
                           className="text-gray-300 hover:bg-slate-700 hover:text-white text-sm font-bold p-2 h-auto"
@@ -1136,7 +1193,9 @@ function View({
                           {t('menu.sortDocument')}
                         </button>
                       )}
-                      {appConfig.loginAvailable && userInfo && (
+                      {(host
+                        ? Boolean(appConfig.validatorUrl)
+                        : appConfig.loginAvailable && userInfo) && (
                         <button
                           data-testid="validate_button"
                           type="button"
@@ -1250,8 +1309,7 @@ function View({
                     />
                   ) : activeTab === 'PREVIEW' ? (
                     <PreviewTab
-                      previewResult={previewResult}
-                      onPreview={onPreviewCallback}
+                      doc={formValues.doc}
                       schemaVersion={uiSchemaVersion}
                     />
                   ) : activeTab === 'CSAF-JSON' ? (

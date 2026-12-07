@@ -3,6 +3,7 @@ import { t } from 'i18next'
 import React from 'react'
 import AppConfigContext from '../../../../shared/context/AppConfigContext.js'
 import AppErrorContext from '../../../../shared/context/AppErrorContext.js'
+import EditorModeContext from '../../../../shared/context/EditorModeContext.js'
 import UserInfoContext from '../../../../shared/context/UserInfoContext.js'
 import DocumentEditorContext from '../../shared/DocumentEditorContext.js'
 import {
@@ -17,6 +18,7 @@ import ArrayEditor from './GenericEditor/ArrayEditor.js'
 import CSAF21CweAttribute from './GenericEditor/Attributes/csaf_2_1/CweAttribute.js'
 import CVSSV2Attribute from './GenericEditor/Attributes/CVSS2Attribute.js'
 import CVSSV3Attribute from './GenericEditor/Attributes/CVSS3Attribute.js'
+import CVSSV4Attribute from './GenericEditor/Attributes/CVSS4Attribute.js'
 import CweAttribute from './GenericEditor/Attributes/CweAttribute.js'
 import DateAttribute from './GenericEditor/Attributes/DateAttribute.js'
 import DropdownAttribute from './GenericEditor/Attributes/DropdownAttribute.js'
@@ -60,6 +62,7 @@ export default function Editor({
   enable_last_rev_hist_item,
 }) {
   const { loginAvailable } = React.useContext(AppConfigContext)
+  const { embedded } = React.useContext(EditorModeContext)
   const userInfo = React.useContext(UserInfoContext)
 
   const { doc, updateDoc, collectIds, uiSchemaVersion } = React.useContext(
@@ -76,7 +79,9 @@ export default function Editor({
     [instancePath],
   )
   /** @type {boolean} */ let disabled
-  if (
+  if (embedded) {
+    disabled = property.metaData?.disable?.ifServerMode || false
+  } else if (
     enable_last_rev_hist_item &&
     ['legacy_version', 'summary'].includes(attributeName)
   ) {
@@ -186,6 +191,15 @@ export default function Editor({
     } else if (uiType === 'OBJECT_CVSS_3') {
       return (
         <CVSSV3Attribute
+          instancePath={instancePath}
+          value={/** @type {{[key: string]: string | number }} */ (value)}
+          property={property}
+          disabled={disabled}
+        />
+      )
+    } else if (uiType === 'OBJECT_CVSS_4') {
+      return (
+        <CVSSV4Attribute
           instancePath={instancePath}
           value={/** @type {{[key: string]: string | number }} */ (value)}
           property={property}
